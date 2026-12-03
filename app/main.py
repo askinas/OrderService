@@ -20,11 +20,7 @@ async def lifespan(_: FastAPI):
     async with session_factory() as session:
         count = (await session.execute(select(func.count(Product.id)))).scalar_one()
         if count == 0:
-            settings = get_settings()
-            await reset_and_seed(
-                session,
-                product_revalidate_delay_ms=settings.product_revalidate_delay_ms,
-            )
+            await reset_and_seed(session)
     yield
     await engine.dispose()
 

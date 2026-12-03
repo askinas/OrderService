@@ -1,4 +1,4 @@
-from sqlalchemy import delete, text
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -15,7 +15,6 @@ from app.models import (
 async def reset_and_seed(
     db: AsyncSession,
     *,
-    product_revalidate_delay_ms: int = 150,
     initial_stock: int = 10000,
 ) -> dict:
     """Truncate/clear transactional tables and seed deterministic benchmark data."""
@@ -35,7 +34,6 @@ async def reset_and_seed(
             price_cents=129900,
             stock=initial_stock,
             is_active=True,
-            validation_latency_ms=product_revalidate_delay_ms,
         ),
         Product(
             sku="SKU-MOUSE-02",
@@ -43,7 +41,6 @@ async def reset_and_seed(
             price_cents=4900,
             stock=initial_stock,
             is_active=True,
-            validation_latency_ms=product_revalidate_delay_ms,
         ),
         Product(
             sku="SKU-KB-03",
@@ -51,7 +48,6 @@ async def reset_and_seed(
             price_cents=9900,
             stock=initial_stock,
             is_active=True,
-            validation_latency_ms=product_revalidate_delay_ms,
         ),
         Product(
             sku="SKU-SCARCITY-04",
@@ -59,7 +55,6 @@ async def reset_and_seed(
             price_cents=89900,
             stock=10,
             is_active=True,
-            validation_latency_ms=product_revalidate_delay_ms,
         ),
     ]
     db.add_all(products)

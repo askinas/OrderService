@@ -9,7 +9,6 @@ class ProductCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     price_cents: int = Field(gt=0)
     stock: int = Field(ge=0)
-    validation_latency_ms: int = Field(default=150, ge=0, le=10000)
 
 
 class ProductRead(BaseModel):
@@ -21,7 +20,6 @@ class ProductRead(BaseModel):
     price_cents: int
     stock: int
     is_active: bool
-    validation_latency_ms: int
 
 
 class CartCreate(BaseModel):

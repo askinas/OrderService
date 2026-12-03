@@ -1,11 +1,9 @@
-import asyncio
 import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.models import Cart, Order, OrderItem
 from app.schemas import CheckoutRequest
 from app.services.product_service import revalidate_products_for_checkout
@@ -19,21 +17,19 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
     """
     Execute order checkout with voucher promo.
 
-    Contains THREE intentional architectural & concurrency flaws:
+    Contains THREE architectural & concurrency flaws (without artificial delays):
     1. Duplicate Voucher Usage:
        Non-atomic check-then-increment on `vouchers.used_count` and no unique
        constraint on `voucher_redemptions(voucher_id, user_id)`.
     2. Slow Checkout (Product Revalidation):
-       Revalidates every product sequentially via N+1 DB queries + slow per-item
-       validation delay while holding the DB session/connection open.
+       Revalidates every product sequentially via uncached N+1 DB queries while
+       holding the DB session/connection open.
     3. Duplicate Write on High Concurrency:
        Checks `idempotency_key` and `cart.status` with plain SELECTs (no UNIQUE
        constraint, no `FOR UPDATE` lock, no atomic `UPDATE ... WHERE status='OPEN'`),
        and updates product stock with Python read-modify-write. Concurrent requests
        or retries create duplicate orders, duplicate order_items, and stock drift.
     """
-    settings = get_settings()
-
     # FLAW 3: Naive non-atomic idempotency check (no UNIQUE key or lock)
     if payload.idempotency_key:
         existing_res = await db.execute(
@@ -86,10 +82,6 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
             user_id=payload.user_id,
             subtotal_cents=subtotal_cents,
         )
-
-    # FLAW 3 (amplified): Simulate payment/order-prep delay before writing order rows
-    if settings.checkout_processing_delay_ms > 0:
-        await asyncio.sleep(settings.checkout_processing_delay_ms / 1000.0)
 
     total_cents = max(0, subtotal_cents - discount_cents)
     order = Order(

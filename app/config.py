@@ -23,14 +23,6 @@ class Settings(BaseSettings):
     db_pool_timeout: int = 5
     db_echo: bool = False
 
-    # Flaw 2: artificial per-item product revalidation latency (ms)
-    product_revalidate_delay_ms: int = 150
-
-    # Flaw 1 & 3: small async yield between read-check and write-commit
-    # simulating network/payment/service latency so TOCTOU races trigger reliably.
-    voucher_check_to_write_delay_ms: int = 25
-    checkout_processing_delay_ms: int = 15
-
 
 @lru_cache
 def get_settings() -> Settings:

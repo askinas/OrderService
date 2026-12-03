@@ -1,11 +1,9 @@
-import asyncio
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.models import Voucher, VoucherRedemption
 
 
@@ -26,15 +24,12 @@ async def check_voucher_for_checkout(
     """
     Validate voucher eligibility prior to creating the order.
 
-    INTENTIONAL FLAW 1 (Duplicate Voucher Usage - TOCTOU Race Condition):
+    FLAW 1 (Duplicate Voucher Usage - TOCTOU Race Condition):
     - Uses a plain SELECT without `FOR UPDATE` row locking.
     - Checks `voucher.used_count < voucher.max_uses` and per-user redemption count
-      in Python before any write occurs.
-    - Yields while the rest of checkout proceeds, allowing concurrent requests
-      for the same voucher (or same user) to all pass validation simultaneously.
+      in Python before any write occurs, so concurrent transactions read the same
+      pre-commit state and all pass validation.
     """
-    settings = get_settings()
-
     result = await db.execute(select(Voucher).where(Voucher.code == code))
     voucher = result.scalar_one_or_none()
     if voucher is None or not voucher.is_active:
@@ -81,10 +76,6 @@ async def check_voucher_for_checkout(
             detail=f"User '{user_id}' has already reached redemption limit for '{code}'",
         )
 
-    # Yield before committing redemption (widens the TOCTOU window)
-    if settings.voucher_check_to_write_delay_ms > 0:
-        await asyncio.sleep(settings.voucher_check_to_write_delay_ms / 1000.0)
-
     discount_cents = compute_discount_cents(voucher, subtotal_cents)
     return voucher, discount_cents
 
@@ -99,7 +90,7 @@ async def apply_voucher_redemption_flawed(
     """
     Record voucher redemption using a non-atomic read-modify-write.
 
-    INTENTIONAL FLAW 1 (continued):
+    FLAW 1 (continued):
     - Sets `voucher.used_count = voucher.used_count + 1` in Python rather than
       `UPDATE vouchers SET used_count = used_count + 1 WHERE id = :id AND used_count < max_uses`.
     - Inserts into `voucher_redemptions` which lacks a UNIQUE(voucher_id, user_id) constraint.

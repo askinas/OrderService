@@ -33,9 +33,6 @@ services:
       DB_POOL_SIZE: "20"
       DB_MAX_OVERFLOW: "10"
       DB_POOL_TIMEOUT: "5"
-      PRODUCT_REVALIDATE_DELAY_MS: "150"
-      VOUCHER_CHECK_TO_WRITE_DELAY_MS: "25"
-      CHECKOUT_PROCESSING_DELAY_MS: "15"
     ports:
       - "8000:8000"
 

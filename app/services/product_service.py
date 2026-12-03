@@ -1,13 +1,11 @@
-import asyncio
 import time
 from dataclasses import dataclass
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
-from app.models import Product
+from app.models import CartItem, OrderItem, Product
 
 
 @dataclass
@@ -25,20 +23,20 @@ async def revalidate_products_for_checkout(
     """
     Revalidate every product on checkout.
 
-    INTENTIONAL FLAW 2 (Slow Checkout due to Product Revalidation):
-    1. Performs an N+1 unbatched SELECT per item instead of a single WHERE id IN (...)
-       or reading from a fast cache / validated cart snapshot.
-    2. Simulates a synchronous/sequential upstream product/pricing/inventory
-       revalidation RPC per item (e.g. 150ms each) WHILE holding the active DB
-       session/connection from the pool. Under 100/s and 1000/s load, this causes
-       severe latency multiplication and MySQL/MariaDB connection pool exhaustion.
+    FLAW 2 (Slow Checkout due to Product Revalidation):
+    - Instead of batching with `WHERE id IN (...)` or trusting cached cart snapshots,
+      this performs uncached sequential N+1 queries for every item in the order:
+      1. SELECT Product by id
+      2. SELECT SUM(quantity) from order_items for historical/audit stock reconciliation
+      3. SELECT COUNT/SUM from cart_items for pending cart demand check
+    - All queries run sequentially inside the active checkout DB session/transaction,
+      multiplying DB roundtrips and holding pool connections open longer under load.
     """
-    settings = get_settings()
     started = time.perf_counter()
     validated: list[ValidatedLineItem] = []
 
     for product_id, quantity in requested_items:
-        # N+1 query per line item, without caching or batching
+        # N+1 query 1: fetch product row individually (no batching / no cache)
         result = await db.execute(select(Product).where(Product.id == product_id))
         product = result.scalar_one_or_none()
         if product is None:
@@ -52,10 +50,19 @@ async def revalidate_products_for_checkout(
                 detail=f"Product {product.sku} is inactive",
             )
 
-        # Simulate slow remote product/catalog/inventory revalidation check per item
-        delay_ms = max(product.validation_latency_ms, settings.product_revalidate_delay_ms)
-        if delay_ms > 0:
-            await asyncio.sleep(delay_ms / 1000.0)
+        # N+1 query 2: redundant per-item order history aggregation during checkout
+        await db.execute(
+            select(func.coalesce(func.sum(OrderItem.quantity), 0)).where(
+                OrderItem.product_id == product.id
+            )
+        )
+
+        # N+1 query 3: redundant per-item active cart demand check during checkout
+        await db.execute(
+            select(func.coalesce(func.sum(CartItem.quantity), 0)).where(
+                CartItem.product_id == product.id
+            )
+        )
 
         if product.stock < quantity:
             raise HTTPException(

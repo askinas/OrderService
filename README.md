@@ -1,9 +1,9 @@
 # E-Commerce Order & Checkout Service (with Intentional Flaws)
 
-A Python **FastAPI** + **MySQL / MariaDB** e-commerce service focused on **Order & Checkout with Voucher Promotions**, built to demonstrate and benchmark three common production flaws under **10/s**, **100/s**, and **1000/s** concurrency:
+A Python **FastAPI** + **MySQL / MariaDB** e-commerce service focused on **Order & Checkout with Voucher Promotions**, built to demonstrate and benchmark three common production flaws under **10/s**, **100/s**, and **1000/s** concurrency—without any artificial `sleep()` delays:
 
 1. **Duplicate Voucher Usage** (TOCTOU race condition & missing uniqueness constraints)
-2. **Slow Checkout from Product Revalidation** (N+1 queries + sequential per-item latency while holding DB pool connections)
+2. **Slow Checkout from Product Revalidation** (uncached sequential N+1 revalidation queries inside the active DB session)
 3. **Duplicate Write on High Concurrency** (naive idempotency / cart-status pre-check without `UNIQUE` keys, `SELECT ... FOR UPDATE`, or atomic stock updates)
 
 ---
@@ -11,10 +11,10 @@ A Python **FastAPI** + **MySQL / MariaDB** e-commerce service focused on **Order
 ## Project Structure
 
 - `app/main.py` — FastAPI application entrypoint, lifespan DB init/seed, `/health`, DB pool-timeout handler
-- `app/config.py` — Settings (`DATABASE_URL`, pool size, simulated delays)
+- `app/config.py` — Settings (`DATABASE_URL`, pool size)
 - `app/database.py` — Async SQLAlchemy engine & session management (`aiomysql`)
 - `app/models.py` & `db/schema.sql` — MariaDB/MySQL schema (`products`, `carts`, `cart_items`, `vouchers`, `orders`, `order_items`, `voucher_redemptions`)
-- `app/services/product_service.py` — **Flaw 2**: sequential N+1 product revalidation on checkout
+- `app/services/product_service.py` — **Flaw 2**: sequential N+1 product revalidation queries on checkout
 - `app/services/voucher_service.py` — **Flaw 1**: non-atomic voucher check & read-modify-write redemption
 - `app/services/checkout_service.py` — **Flaw 3**: non-atomic idempotency check, cart checkout race, and stock read-modify-write
 - `app/routers/` — `products`, `carts`, `vouchers`, `checkout` (`/checkout`, `/orders`, `/orders/stats/anomalies`), `admin` (`/admin/reset`)
@@ -28,7 +28,7 @@ A Python **FastAPI** + **MySQL / MariaDB** e-commerce service focused on **Order
 | Flaw | Where | Root Cause | Symptom Under Load |
 |---|---|---|---|
 | **1. Duplicate Voucher Usage** | `app/services/voucher_service.py`, `app/models.py` | Plain `SELECT` (no `FOR UPDATE`), Python check `used_count < max_uses`, missing `UNIQUE(voucher_id, user_id)` on `voucher_redemptions`, non-atomic `used_count + 1` | Single-use voucher (`PROMO100`, `max_uses=1`) is redeemed multiple times; `used_count` diverges from actual rows |
-| **2. Slow Checkout (Product Revalidation)** | `app/services/product_service.py` | Sequential N+1 `SELECT` per item + per-item `150ms` revalidation delay held inside the active DB session | 2-item checkout takes `~300ms+`; at 100/s and 1000/s, DB pool (`20+10`) saturates, spiking p95/p99 and causing `503` pool timeouts |
+| **2. Slow Checkout (Product Revalidation)** | `app/services/product_service.py` | Sequential N+1 `SELECT`s per item (`Product`, `OrderItem` sum, `CartItem` sum) instead of batching/caching, executed inside the active DB session | Checkout latency and DB roundtrips scale linearly `O(N)` with item count; DB pool (`20+10`) saturates under high concurrency |
 | **3. Duplicate Write on High Concurrency** | `app/services/checkout_service.py`, `db/schema.sql` | Non-unique `idx_orders_idempotency_key`, plain `SELECT` pre-check on `idempotency_key` & `cart.status`, non-atomic `stock = stock - qty` | Concurrent retries with the same `idempotency_key` or `cart_id` create multiple `orders` and lose stock updates |
 
 ---

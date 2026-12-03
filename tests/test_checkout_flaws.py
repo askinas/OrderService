@@ -1,9 +1,9 @@
 import asyncio
 import os
-import time
 
 import httpx
 import pytest
+from sqlalchemy import event
 
 from load_tests.run_concurrency_tests import run_rate_tier
 
@@ -20,9 +20,6 @@ async def client(tmp_path, monkeypatch):
         f"sqlite+aiosqlite:///{(tmp_path / 'test_checkout.db').as_posix()}",
     )
     monkeypatch.setenv("DATABASE_URL", db_url)
-    monkeypatch.setenv("PRODUCT_REVALIDATE_DELAY_MS", "50")
-    monkeypatch.setenv("VOUCHER_CHECK_TO_WRITE_DELAY_MS", "30")
-    monkeypatch.setenv("CHECKOUT_PROCESSING_DELAY_MS", "20")
 
     from app.config import get_settings
     from app.database import configure_database, init_db
@@ -37,10 +34,7 @@ async def client(tmp_path, monkeypatch):
     async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver", timeout=30.0
     ) as ac:
-        resp = await ac.post(
-            "/admin/reset",
-            params={"product_revalidate_delay_ms": 50, "initial_stock": 50000},
-        )
+        resp = await ac.post("/admin/reset", params={"initial_stock": 50000})
         assert resp.status_code == 200
         yield ac
 
@@ -52,7 +46,8 @@ async def client(tmp_path, monkeypatch):
 async def test_flaw1_duplicate_voucher_usage_under_concurrency(client: httpx.AsyncClient):
     """
     Single-use voucher PROMO100 (max_uses=1, max_uses_per_user=1) should allow only 1
-    redemption, but due to the TOCTOU flaw, concurrent requests redeem it multiple times.
+    redemption, but due to missing locks/constraints, concurrent requests redeem it
+    multiple times naturally without any artificial sleep.
     """
     products = (await client.get("/products")).json()
     pid = products[0]["id"]
@@ -84,34 +79,56 @@ async def test_flaw1_duplicate_voucher_usage_under_concurrency(client: httpx.Asy
 @pytest.mark.asyncio
 async def test_flaw2_slow_checkout_from_product_revalidation(client: httpx.AsyncClient):
     """
-    Checkout revalidates each item sequentially with N+1 queries + delay,
-    multiplying checkout latency by item count.
+    Checkout revalidates each item sequentially with N+1 DB queries (even when
+    checking out a cart with cached_price_cents), multiplying DB roundtrips linearly
+    with the number of items instead of batching or using cached data.
     """
-    products = (await client.get("/products")).json()
-    items = [{"product_id": p["id"], "quantity": 1} for p in products[:3]]
+    from app.database import get_engine
 
-    started = time.perf_counter()
-    resp = await client.post(
-        "/checkout",
-        json={
-            "user_id": "slow-user",
-            "items": items,
-            "idempotency_key": "slow-checkout-1",
-        },
-    )
-    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    products = (await client.get("/products")).json()
+    cart_resp = await client.post("/carts", json={"user_id": "nplus1-user"})
+    assert cart_resp.status_code == 201
+    cart_id = cart_resp.json()["id"]
+
+    for p in products:
+        add_resp = await client.post(
+            f"/carts/{cart_id}/items",
+            json={"product_id": p["id"], "quantity": 1},
+        )
+        assert add_resp.status_code == 200
+
+    executed_sql: list[str] = []
+    sync_engine = get_engine().sync_engine
+
+    def track_sql(conn, cursor, statement, parameters, context, executemany):
+        executed_sql.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", track_sql)
+    try:
+        resp = await client.post(
+            "/checkout",
+            json={
+                "user_id": "nplus1-user",
+                "cart_id": cart_id,
+                "idempotency_key": "nplus1-cart-checkout",
+            },
+        )
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", track_sql)
+
     assert resp.status_code == 201
-    body = resp.json()
-    # 3 items * 50ms delay = >= 150ms spent just in product revalidation
-    assert body["validation_duration_ms"] >= 140
-    assert elapsed_ms >= 150
+    # 4 products * 3 unbatched revalidation SELECTs per item = 12 revalidation queries alone
+    product_reval_selects = [
+        sql for sql in executed_sql if sql.lstrip().upper().startswith("SELECT")
+    ]
+    assert len(product_reval_selects) >= len(products) * 3
 
 
 @pytest.mark.asyncio
 async def test_flaw3_duplicate_write_on_high_concurrency(client: httpx.AsyncClient):
     """
     Concurrent requests sharing the exact same idempotency_key bypass the naive
-    SELECT pre-check and write duplicate orders.
+    SELECT pre-check and write duplicate orders naturally without any artificial sleep.
     """
     products = (await client.get("/products")).json()
     pid = products[0]["id"]
@@ -140,7 +157,7 @@ async def test_flaw3_duplicate_write_on_high_concurrency(client: httpx.AsyncClie
 async def test_concurrency_tiers_10_100_1000_rps_harness(client: httpx.AsyncClient):
     """
     Verify the 10/s, 100/s, and 1000/s concurrency test runner executes cleanly
-    across all three rate tiers and records flaw telemetry.
+    across all three rate tiers and records natural flaw telemetry.
     """
     reports = []
     for rate, dur in [(10, 0.5), (100, 0.5), (1000, 0.3)]:
@@ -148,7 +165,6 @@ async def test_concurrency_tiers_10_100_1000_rps_harness(client: httpx.AsyncClie
             client,
             target_rps=rate,
             duration_sec=dur,
-            revalidate_delay_ms=20,
         )
         reports.append(report)
         assert report.total_requests > 0

@@ -1,11 +1,9 @@
-import asyncio
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.database import get_db
-from app.models import Product
+from app.models import CartItem, OrderItem, Product
 from app.schemas import ProductCreate, ProductRead
 
 router = APIRouter(prefix="/products", tags=["products"])
@@ -34,16 +32,27 @@ async def validate_product_endpoint(
     product_id: int,
     db: AsyncSession = Depends(get_db),
 ):
-    """Simulates a slow product validation endpoint."""
-    settings = get_settings()
+    """Revalidate product state, historical order volume, and active cart demand."""
     result = await db.execute(select(Product).where(Product.id == product_id))
     product = result.scalar_one_or_none()
     if product is None:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    delay_ms = max(product.validation_latency_ms, settings.product_revalidate_delay_ms)
-    if delay_ms > 0:
-        await asyncio.sleep(delay_ms / 1000.0)
+    ordered_qty = (
+        await db.execute(
+            select(func.coalesce(func.sum(OrderItem.quantity), 0)).where(
+                OrderItem.product_id == product.id
+            )
+        )
+    ).scalar_one()
+
+    in_carts_qty = (
+        await db.execute(
+            select(func.coalesce(func.sum(CartItem.quantity), 0)).where(
+                CartItem.product_id == product.id
+            )
+        )
+    ).scalar_one()
 
     return {
         "product_id": product.id,
@@ -51,5 +60,6 @@ async def validate_product_endpoint(
         "price_cents": product.price_cents,
         "stock": product.stock,
         "is_active": product.is_active,
-        "validation_latency_ms": delay_ms,
+        "ordered_qty": int(ordered_qty),
+        "in_carts_qty": int(in_carts_qty),
     }

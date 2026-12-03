@@ -1,9 +1,9 @@
 """
 High-concurrency test runner for Order & Checkout Service at 10/s, 100/s, and 1000/s.
 
-Demonstrates all three intentional flaws under realistic load:
+Demonstrates all three flaws naturally under realistic load (no artificial sleeps):
 1. Duplicate voucher usage (single-use PROMO100 and limited FLASH10 over-redeemed)
-2. Slow checkout from sequential per-item product revalidation (latency + DB pool saturation)
+2. Slow checkout from sequential N+1 product revalidation queries on checkout
 3. Duplicate writes under high concurrency (same idempotency_key creating multiple orders)
 
 Usage:
@@ -86,7 +86,7 @@ def build_payload_for_index(
 ) -> dict[str, Any]:
     """
     Craft requests that stress all three flaws:
-    - Always includes 2 items so sequential product revalidation multiplies latency.
+    - Includes multiple items so sequential N+1 product revalidation multiplies DB roundtrips.
     - First 20 requests use PROMO100 (max_uses=1) and user-1 (max_uses_per_user=1)
       or FLASH10 (max_uses=5) to trigger duplicate voucher usage.
     - Every 5 requests shares a colliding idempotency_key bucket to trigger
@@ -95,7 +95,6 @@ def build_payload_for_index(
     p1 = product_ids[0]
     p2 = product_ids[1] if len(product_ids) > 1 else product_ids[0]
 
-    # Collide idempotency keys across concurrent waves (e.g. burst retries)
     if idx % 5 == 0:
         idem_key = f"idem-burst-{idx // 25}"
     else:
@@ -129,12 +128,8 @@ async def run_rate_tier(
     client: httpx.AsyncClient,
     target_rps: int,
     duration_sec: float,
-    revalidate_delay_ms: int,
 ) -> TierReport:
-    reset_resp = await client.post(
-        "/admin/reset",
-        params={"product_revalidate_delay_ms": revalidate_delay_ms, "initial_stock": 100000},
-    )
+    reset_resp = await client.post("/admin/reset", params={"initial_stock": 100000})
     reset_resp.raise_for_status()
     seeded = reset_resp.json()["seeded"]
     product_ids = [p["id"] for p in seeded["products"]]
@@ -231,7 +226,6 @@ async def run_suite(
     base_url: str | None,
     rates: list[int],
     duration_sec: float,
-    revalidate_delay_ms: int,
     in_process: bool = False,
 ) -> list[TierReport]:
     limits = httpx.Limits(max_connections=2500, max_keepalive_connections=500)
@@ -253,9 +247,7 @@ async def run_suite(
             ) as client:
                 reports = []
                 for rate in rates:
-                    reports.append(
-                        await run_rate_tier(client, rate, duration_sec, revalidate_delay_ms)
-                    )
+                    reports.append(await run_rate_tier(client, rate, duration_sec))
                 return reports
         finally:
             await engine.dispose()
@@ -266,9 +258,7 @@ async def run_suite(
     ) as client:
         reports = []
         for rate in rates:
-            reports.append(
-                await run_rate_tier(client, rate, duration_sec, revalidate_delay_ms)
-            )
+            reports.append(await run_rate_tier(client, rate, duration_sec))
         return reports
 
 
@@ -279,12 +269,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--rates", default="10,100,1000", help="Comma-separated RPS tiers")
     parser.add_argument("--duration", type=float, default=3.0, help="Seconds per rate tier")
-    parser.add_argument(
-        "--revalidate-delay-ms",
-        type=int,
-        default=150,
-        help="Per-item product revalidation delay in ms",
-    )
     parser.add_argument(
         "--in-process",
         action="store_true",
@@ -302,7 +286,6 @@ def main() -> None:
             base_url=args.base_url,
             rates=rates,
             duration_sec=args.duration,
-            revalidate_delay_ms=args.revalidate_delay_ms,
             in_process=args.in_process,
         )
     )
