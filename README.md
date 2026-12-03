@@ -46,13 +46,13 @@ API will be available at `http://127.0.0.1:8000` (Swagger UI at `http://127.0.0.
 With the service running:
 
 ```bash
-python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3
+uv run python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3
 ```
 
 Save a JSON report:
 
 ```bash
-python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3 --report-json report.json
+uv run python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3 --report-json report.json
 ```
 
 Inspect DB anomalies directly at any time:
@@ -63,17 +63,39 @@ curl http://127.0.0.1:8000/orders/stats/anomalies
 
 ---
 
-## Running Tests Locally
+## Local Setup & Running Tests (`uv`)
 
-Install dependencies (e.g., via `uv` or `pip`):
+Sync dependencies and create `.venv` automatically using `uv` (reads `pyproject.toml` and `uv.lock`):
 
 ```bash
-pip install -r requirements.txt
-pytest -v
+uv sync
 ```
+
+Run the test suite directly via `uv run` (uses `.venv` automatically):
+
+```bash
+uv run pytest -v
+```
+
+Or activate `.venv` if you want to run commands directly:
+
+- **Windows (PowerShell)**:
+  ```powershell
+  .venv\Scripts\Activate.ps1
+  ```
+- **Linux / macOS**:
+  ```bash
+  source .venv/bin/activate
+  ```
 
 To run `pytest` against a live MariaDB/MySQL instance instead of the default local SQLite test fallback:
 
-```bash
-TEST_DATABASE_URL="mysql+aiomysql://checkout_user:checkout_pass@127.0.0.1:3306/order_checkout" pytest -v
-```
+- **Windows (PowerShell)**:
+  ```powershell
+  $env:TEST_DATABASE_URL="mysql+aiomysql://checkout_user:checkout_pass@127.0.0.1:3306/order_checkout"
+  uv run pytest -v
+  ```
+- **Linux / macOS**:
+  ```bash
+  TEST_DATABASE_URL="mysql+aiomysql://checkout_user:checkout_pass@127.0.0.1:3306/order_checkout" uv run pytest -v
+  ```
