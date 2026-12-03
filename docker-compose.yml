@@ -1,0 +1,43 @@
+services:
+  mariadb:
+    image: mariadb:11.4
+    container_name: order_checkout_mariadb
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: rootpassword
+      MARIADB_DATABASE: order_checkout
+      MARIADB_USER: checkout_user
+      MARIADB_PASSWORD: checkout_pass
+    ports:
+      - "3306:3306"
+    command:
+      - --max-connections=500
+      - --innodb-lock-wait-timeout=5
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    container_name: order_checkout_api
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: mysql+aiomysql://checkout_user:checkout_pass@mariadb:3306/order_checkout
+      DB_POOL_SIZE: "20"
+      DB_MAX_OVERFLOW: "10"
+      DB_POOL_TIMEOUT: "5"
+      PRODUCT_REVALIDATE_DELAY_MS: "150"
+      VOUCHER_CHECK_TO_WRITE_DELAY_MS: "25"
+      CHECKOUT_PROCESSING_DELAY_MS: "15"
+    ports:
+      - "8000:8000"
+
+volumes:
+  mariadb_data:
