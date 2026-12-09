@@ -1,13 +1,8 @@
 """
-High-concurrency test runner for Order & Checkout Service at 10/s, 100/s, and 1000/s.
-
-Demonstrates all three flaws naturally under realistic load (no artificial sleeps):
-1. Duplicate voucher usage (single-use PROMO100 and limited FLASH10 over-redeemed)
-2. Slow checkout from sequential N+1 product revalidation queries on checkout
-3. Duplicate writes under high concurrency (same idempotency_key creating multiple orders)
+High-concurrency load test runner for Order & Checkout Service at 10/s, 100/s, and 1000/s.
 
 Usage:
-    python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3
+    uv run python -m load_tests.run_concurrency_tests --base-url http://127.0.0.1:8000 --rates 10,100,1000 --duration 3
 """
 
 from __future__ import annotations
@@ -84,14 +79,7 @@ def build_payload_for_index(
     product_ids: list[int],
     scarce_product_id: int | None,
 ) -> dict[str, Any]:
-    """
-    Craft requests that stress all three flaws:
-    - Includes multiple items so sequential N+1 product revalidation multiplies DB roundtrips.
-    - First 20 requests use PROMO100 (max_uses=1) and user-1 (max_uses_per_user=1)
-      or FLASH10 (max_uses=5) to trigger duplicate voucher usage.
-    - Every 5 requests shares a colliding idempotency_key bucket to trigger
-      duplicate writes under concurrent retries.
-    """
+    """Build a mixed checkout payload with multi-item orders, promo vouchers, and retried idempotency keys."""
     p1 = product_ids[0]
     p2 = product_ids[1] if len(product_ids) > 1 else product_ids[0]
 

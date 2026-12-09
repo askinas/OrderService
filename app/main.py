@@ -30,11 +30,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
-        description=(
-            "E-commerce Order & Checkout Service with Voucher Promo (FastAPI + MySQL/MariaDB). "
-            "Includes intentional flaws: duplicate voucher usage, slow checkout from product "
-            "revalidation, and duplicate writes under high concurrency."
-        ),
+        description="E-commerce Order & Checkout Service with Voucher Promo (FastAPI + MySQL/MariaDB).",
         lifespan=lifespan,
     )
 
@@ -43,7 +39,7 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=503,
             content={
-                "detail": "Database connection pool exhausted due to slow checkout transactions",
+                "detail": "Database connection pool exhausted",
                 "error": str(exc),
             },
         )

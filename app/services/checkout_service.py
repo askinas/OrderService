@@ -8,29 +8,13 @@ from app.models import Cart, Order, OrderItem
 from app.schemas import CheckoutRequest
 from app.services.product_service import revalidate_products_for_checkout
 from app.services.voucher_service import (
-    apply_voucher_redemption_flawed,
+    apply_voucher_redemption,
     check_voucher_for_checkout,
 )
 
 
 async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
-    """
-    Execute order checkout with voucher promo.
-
-    Contains THREE architectural & concurrency flaws (without artificial delays):
-    1. Duplicate Voucher Usage:
-       Non-atomic check-then-increment on `vouchers.used_count` and no unique
-       constraint on `voucher_redemptions(voucher_id, user_id)`.
-    2. Slow Checkout (Product Revalidation):
-       Revalidates every product sequentially via uncached N+1 DB queries while
-       holding the DB session/connection open.
-    3. Duplicate Write on High Concurrency:
-       Checks `idempotency_key` and `cart.status` with plain SELECTs (no UNIQUE
-       constraint, no `FOR UPDATE` lock, no atomic `UPDATE ... WHERE status='OPEN'`),
-       and updates product stock with Python read-modify-write. Concurrent requests
-       or retries create duplicate orders, duplicate order_items, and stock drift.
-    """
-    # FLAW 3: Naive non-atomic idempotency check (no UNIQUE key or lock)
+    """Execute order checkout and apply optional voucher promotion."""
     if payload.idempotency_key:
         existing_res = await db.execute(
             select(Order).where(Order.idempotency_key == payload.idempotency_key)
@@ -50,7 +34,6 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Cart {payload.cart_id} not found",
             )
-        # FLAW 3: Unprotected status check; concurrent checkouts for same cart all see OPEN
         if cart.status != "OPEN":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -65,14 +48,12 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
     elif payload.items:
         requested_items = [(item.product_id, item.quantity) for item in payload.items]
 
-    # FLAW 2: Slow sequential N+1 product revalidation inside the active DB transaction/session
     validated_items, validation_duration_ms = await revalidate_products_for_checkout(
         db, requested_items
     )
 
     subtotal_cents = sum(item.line_total_cents for item in validated_items)
 
-    # FLAW 1: Non-atomic voucher validation (TOCTOU race)
     voucher = None
     discount_cents = 0
     if payload.voucher_code:
@@ -97,7 +78,7 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
         validation_duration_ms=validation_duration_ms,
     )
     db.add(order)
-    await db.flush()  # Obtain order.id
+    await db.flush()
 
     for line in validated_items:
         db.add(
@@ -110,11 +91,10 @@ async def execute_checkout(db: AsyncSession, payload: CheckoutRequest) -> Order:
                 line_total_cents=line.line_total_cents,
             )
         )
-        # FLAW 3: Non-atomic stock decrement (lost updates & overselling under concurrency)
         line.product.stock = line.product.stock - line.quantity
 
     if voucher is not None:
-        await apply_voucher_redemption_flawed(
+        await apply_voucher_redemption(
             db,
             voucher=voucher,
             user_id=payload.user_id,

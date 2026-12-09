@@ -30,10 +30,7 @@ async def list_orders(
 @router.get("/orders/stats/anomalies", response_model=AnomalyStats)
 async def get_anomaly_stats(db: AsyncSession = Depends(get_db)):
     """
-    Inspect the database for concurrency anomalies caused by the intentional flaws:
-    - Duplicate writes (duplicate idempotency_key or duplicate cart_id checkouts)
-    - Duplicate / over-redeemed voucher usages & lost used_count updates
-    - Stock anomalies (negative stock or stock drift)
+    Inspect the database for order, voucher, and stock consistency anomalies.
     """
     total_orders = (await db.execute(select(func.count(Order.id)))).scalar_one()
 

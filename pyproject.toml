@@ -1,7 +1,7 @@
 [project]
 name = "order-checkout-service"
 version = "0.1.0"
-description = "E-commerce Order & Checkout Service with Voucher Promo (FastAPI + MySQL/MariaDB) containing intentional concurrency and performance flaws for benchmarking."
+description = "E-commerce Order & Checkout Service with Voucher Promo (FastAPI + MySQL/MariaDB)."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",

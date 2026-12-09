@@ -1,6 +1,4 @@
 -- MariaDB / MySQL DDL for Order & Checkout Service
--- NOTE: Intentionally omits key uniqueness constraints and atomic locks
--- to reproduce production concurrency and performance flaws.
 
 CREATE DATABASE IF NOT EXISTS order_checkout
   CHARACTER SET utf8mb4
@@ -59,7 +57,6 @@ CREATE TABLE IF NOT EXISTS orders (
     order_number VARCHAR(64) NOT NULL,
     user_id VARCHAR(64) NOT NULL,
     cart_id BIGINT NULL,
-    -- FLAW 3 (Duplicate Write): idempotency_key is indexed (non-unique) instead of UNIQUE KEY!
     idempotency_key VARCHAR(128) NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'CONFIRMED',
     subtotal_cents INT NOT NULL,
@@ -91,8 +88,6 @@ CREATE TABLE IF NOT EXISTS voucher_redemptions (
     order_id BIGINT NOT NULL,
     discount_cents INT NOT NULL,
     redeemed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    -- FLAW 1 (Duplicate Voucher Usage): Missing UNIQUE KEY (voucher_id, user_id)
-    -- and missing atomic check-and-increment in checkout service.
     INDEX idx_vr_voucher_user (voucher_id, user_id),
     CONSTRAINT fk_vr_voucher FOREIGN KEY (voucher_id) REFERENCES vouchers(id),
     CONSTRAINT fk_vr_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE

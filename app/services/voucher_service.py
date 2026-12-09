@@ -21,15 +21,7 @@ async def check_voucher_for_checkout(
     user_id: str,
     subtotal_cents: int,
 ) -> tuple[Voucher, int]:
-    """
-    Validate voucher eligibility prior to creating the order.
-
-    FLAW 1 (Duplicate Voucher Usage - TOCTOU Race Condition):
-    - Uses a plain SELECT without `FOR UPDATE` row locking.
-    - Checks `voucher.used_count < voucher.max_uses` and per-user redemption count
-      in Python before any write occurs, so concurrent transactions read the same
-      pre-commit state and all pass validation.
-    """
+    """Validate voucher eligibility and calculate the promo discount."""
     result = await db.execute(select(Voucher).where(Voucher.code == code))
     voucher = result.scalar_one_or_none()
     if voucher is None or not voucher.is_active:
@@ -56,7 +48,6 @@ async def check_voucher_for_checkout(
             detail=f"Order subtotal {subtotal_cents} is below minimum {voucher.min_order_cents} for voucher '{code}'",
         )
 
-    # Non-atomic check: concurrent transactions all read the stale used_count here
     if voucher.used_count >= voucher.max_uses:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -80,21 +71,14 @@ async def check_voucher_for_checkout(
     return voucher, discount_cents
 
 
-async def apply_voucher_redemption_flawed(
+async def apply_voucher_redemption(
     db: AsyncSession,
     voucher: Voucher,
     user_id: str,
     order_id: int,
     discount_cents: int,
 ) -> VoucherRedemption:
-    """
-    Record voucher redemption using a non-atomic read-modify-write.
-
-    FLAW 1 (continued):
-    - Sets `voucher.used_count = voucher.used_count + 1` in Python rather than
-      `UPDATE vouchers SET used_count = used_count + 1 WHERE id = :id AND used_count < max_uses`.
-    - Inserts into `voucher_redemptions` which lacks a UNIQUE(voucher_id, user_id) constraint.
-    """
+    """Increment voucher usage count and record the redemption."""
     voucher.used_count = voucher.used_count + 1
     redemption = VoucherRedemption(
         voucher_id=voucher.id,

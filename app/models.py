@@ -95,8 +95,6 @@ class Voucher(Base):
 class Order(Base):
     __tablename__ = "orders"
     __table_args__ = (
-        # FLAW 3: idempotency_key is intentionally a non-unique index instead of UNIQUE.
-        # Concurrent requests with the same idempotency_key or cart_id can all insert orders.
         Index("idx_orders_idempotency_key", "idempotency_key"),
         Index("idx_orders_cart_id", "cart_id"),
     )
@@ -140,8 +138,6 @@ class OrderItem(Base):
 class VoucherRedemption(Base):
     __tablename__ = "voucher_redemptions"
     __table_args__ = (
-        # FLAW 1: Intentionally missing UNIQUE(voucher_id, user_id) constraint,
-        # allowing concurrent checkout requests to redeem the same voucher repeatedly.
         Index("idx_vr_voucher_user", "voucher_id", "user_id"),
     )
 

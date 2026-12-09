@@ -20,23 +20,11 @@ async def revalidate_products_for_checkout(
     db: AsyncSession,
     requested_items: list[tuple[int, int]],
 ) -> tuple[list[ValidatedLineItem], int]:
-    """
-    Revalidate every product on checkout.
-
-    FLAW 2 (Slow Checkout due to Product Revalidation):
-    - Instead of batching with `WHERE id IN (...)` or trusting cached cart snapshots,
-      this performs uncached sequential N+1 queries for every item in the order:
-      1. SELECT Product by id
-      2. SELECT SUM(quantity) from order_items for historical/audit stock reconciliation
-      3. SELECT COUNT/SUM from cart_items for pending cart demand check
-    - All queries run sequentially inside the active checkout DB session/transaction,
-      multiplying DB roundtrips and holding pool connections open longer under load.
-    """
+    """Revalidate product availability, active status, demand, and pricing at checkout."""
     started = time.perf_counter()
     validated: list[ValidatedLineItem] = []
 
     for product_id, quantity in requested_items:
-        # N+1 query 1: fetch product row individually (no batching / no cache)
         result = await db.execute(select(Product).where(Product.id == product_id))
         product = result.scalar_one_or_none()
         if product is None:
@@ -50,14 +38,12 @@ async def revalidate_products_for_checkout(
                 detail=f"Product {product.sku} is inactive",
             )
 
-        # N+1 query 2: redundant per-item order history aggregation during checkout
         await db.execute(
             select(func.coalesce(func.sum(OrderItem.quantity), 0)).where(
                 OrderItem.product_id == product.id
             )
         )
 
-        # N+1 query 3: redundant per-item active cart demand check during checkout
         await db.execute(
             select(func.coalesce(func.sum(CartItem.quantity), 0)).where(
                 CartItem.product_id == product.id
