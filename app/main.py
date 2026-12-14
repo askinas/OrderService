@@ -1,0 +1,59 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+
+from app.config import get_settings
+from app.database import get_engine, get_session_factory
+from app.routers import admin, carts, checkout, products, vouchers
+from app.seed import seed_if_empty
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    engine = get_engine()
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await seed_if_empty(session)
+    yield
+    await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title=settings.app_name,
+        version="0.1.0",
+        description="E-commerce Order & Checkout Service with Voucher Promo (FastAPI + MySQL/MariaDB).",
+        lifespan=lifespan,
+    )
+
+    @app.exception_handler(SQLAlchemyTimeoutError)
+    async def db_pool_timeout_handler(_: Request, exc: SQLAlchemyTimeoutError):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Database connection pool exhausted",
+                "error": str(exc),
+            },
+        )
+
+    @app.get("/health")
+    async def health():
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            await session.execute(text("SELECT 1"))
+        return {"status": "ok", "database": "connected"}
+
+    app.include_router(products.router)
+    app.include_router(carts.router)
+    app.include_router(vouchers.router)
+    app.include_router(checkout.router)
+    app.include_router(admin.router)
+
+    return app
+
+
+app = create_app()
