@@ -1,0 +1,28 @@
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables or .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "Order & Checkout Service"
+    app_env: str = "development"
+
+    # MariaDB / MySQL connection string (async via aiomysql).
+    database_url: str = "mysql+aiomysql://checkout_user:checkout_pass@127.0.0.1:3306/order_checkout"
+
+    db_pool_size: int = 20
+    db_max_overflow: int = 10
+    db_pool_timeout: int = 5
+    db_echo: bool = False
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
